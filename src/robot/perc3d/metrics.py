@@ -24,8 +24,22 @@ def depth_metrics(pred, gt, median_scaling=True, min_depth=MIN_DEPTH, max_depth=
     scale (1.0 when median_scaling is False) and pixels (number of valid pixels).
     Raises ValueError for shape mismatch, no valid pixel, or non-finite pred on a valid pixel.
     """
-    # TODO 3: write your code here (see README).
-    raise NotImplementedError("TODO 3")
+    pred, gt = np.asarray(pred, float), np.asarray(gt, float)
+    if pred.shape != gt.shape:
+        raise ValueError("pred and gt must have the same shape")
+    mask = valid_mask(gt, min_depth, max_depth)
+    if not mask.any() or not np.isfinite(pred[mask]).all():
+        raise ValueError("need valid GT and finite predictions on scored pixels")
+    p, g = np.maximum(pred[mask], min_depth), gt[mask]
+    scale = float(np.median(g) / np.median(p)) if median_scaling else 1.0
+    p = np.clip(p * scale, min_depth, max_depth)
+    error = p - g
+    ratio = np.maximum(p / g, g / p)
+    return {"abs_rel": float(np.mean(np.abs(error) / g)),
+            "sq_rel": float(np.mean(error ** 2 / g)),
+            "rmse": float(np.sqrt(np.mean(error ** 2))),
+            **{f"delta{k}": float(np.mean(ratio < 1.25 ** k)) for k in (1, 2, 3)},
+            "scale": scale, "pixels": int(mask.sum())}
 
 
 def fit_scale_shift(pred, gt, space="depth", min_depth=MIN_DEPTH, max_depth=MAX_DEPTH):
@@ -39,8 +53,24 @@ def fit_scale_shift(pred, gt, space="depth", min_depth=MIN_DEPTH, max_depth=MAX_
     Returns (aligned, s, t). If pred is constant on valid pixels, s = 1 and t = mean(target - pred).
     Raises ValueError for an unknown space or no valid pixel.
     """
-    # TODO 4: write your code here (see README).
-    raise NotImplementedError("TODO 4")
+    if space not in ("depth", "disparity"):
+        raise ValueError("space must be depth or disparity")
+    pred, gt = np.asarray(pred, float), np.asarray(gt, float)
+    if pred.shape != gt.shape:
+        raise ValueError("pred and gt must have the same shape")
+    mask = valid_mask(gt, min_depth, max_depth) & np.isfinite(pred)
+    if not mask.any():
+        raise ValueError("no valid pixels for alignment")
+    x = pred[mask]
+    target = gt[mask] if space == "depth" else 1 / gt[mask]
+    centered = x - x.mean()
+    variance = np.dot(centered, centered)
+    s = float(np.dot(centered, target - target.mean()) / variance) if variance > 0 else 1.0
+    t = float(np.mean(target - s * x))
+    aligned = s * pred + t
+    if space == "disparity":
+        aligned = 1 / np.clip(aligned, 1 / max_depth, 1 / min_depth)
+    return np.clip(aligned, min_depth, max_depth), s, t
 
 
 def evaluate_all(pred, gt, kind):
@@ -73,5 +103,15 @@ def xyz_error(pred, gt, K, min_depth=MIN_DEPTH, max_depth=MAX_DEPTH):
     finite. Returns {"xyz_median_m", "xyz_p95_m", "pixels"}; raises ValueError for a shape
     mismatch or when no pixel can be scored.
     """
-    # TODO 8: write your code here (see README).
-    raise NotImplementedError("TODO 8")
+    pred, gt = np.asarray(pred, float), np.asarray(gt, float)
+    if pred.shape != gt.shape or gt.ndim != 2:
+        raise ValueError("pred and gt must be matching 2D maps")
+    mask = valid_mask(gt, min_depth, max_depth) & np.isfinite(pred)
+    if not mask.any():
+        raise ValueError("no valid pixels for XYZ evaluation")
+    v, u = np.nonzero(mask)
+    ray_length = np.sqrt(((u - K[0, 2]) / K[0, 0]) ** 2
+                         + ((v - K[1, 2]) / K[1, 1]) ** 2 + 1)
+    error = np.abs(pred[mask] - gt[mask]) * ray_length
+    return {"xyz_median_m": float(np.median(error)),
+            "xyz_p95_m": float(np.percentile(error, 95)), "pixels": int(mask.sum())}
